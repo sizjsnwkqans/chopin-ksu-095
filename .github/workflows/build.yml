@@ -1,8 +1,5 @@
 name: Build chopin KernelSU v0.9.5
 
-# chopin / M2104K10AC, MT6893, MIUI V14.0.8.0, kernel 4.14.186 (non-GKI)
-# Root: official KernelSU v0.9.5 (tiann/KernelSU), NOT a fork.
-
 on:
   workflow_dispatch:
 
@@ -12,118 +9,95 @@ jobs:
     timeout-minutes: 180
     env:
       ARCH: arm64
-      SUBARCH: arm64
 
     steps:
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
-                      /usr/share/swift /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift /opt/hostedtoolcache/CodeQL 2>/dev/null || true
           sudo apt-get clean
-          df -h /
 
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Install build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison flex libssl-dev libelf-dev \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            zip unzip git curl wget python3 cpio xz-utils
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev libelf-dev \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi zip unzip git curl wget python3 cpio xz-utils
 
       - name: Fetch clang r383902
         run: |
           mkdir -p $HOME/clang && cd $HOME/clang
           curl -L -o clang.tar.gz --retry 5 --retry-all-errors \
             'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-12.0.0_r1/clang-r383902.tar.gz'
-          tar -xf clang.tar.gz
-          rm -f clang.tar.gz
+          tar -xf clang.tar.gz && rm -f clang.tar.gz
           echo "$HOME/clang/bin" >> $GITHUB_PATH
-          "$HOME/clang/bin/clang" --version | head -3
 
-      - name: Clone kernel source (Android 13 / T branch)
+      - name: Clone kernel (T branch)
         run: |
-          git clone --depth 1 -b T \
-            https://github.com/ChopinKernels/android_kernel_chopin_android_T kernel
-          test -f kernel/arch/arm64/boot/dts/mediatek/chopin.dts && echo 'chopin.dts present'
+          git clone --depth 1 -b T https://github.com/ChopinKernels/android_kernel_chopin_android_T kernel
 
-      - name: Clone official KernelSU v0.9.5
+      - name: Clone KernelSU v0.9.5
         run: |
           git clone --depth 1 -b v0.9.5 https://github.com/tiann/KernelSU KernelSU
-          cd KernelSU && git log -1 --oneline && cd ..
+          test -f KernelSU/kernel/Kbuild && echo 'KSU kernel/Kbuild OK'
 
-      - name: Integrate KernelSU (symlink + kbuild)
+      - name: Integrate KernelSU
         run: |
+          set -e
           rm -rf kernel/drivers/kernelsu
           cd kernel
-          ln -sf ../KernelSU/kernel drivers/kernelsu
-          grep -q 'kernelsu' drivers/Makefile \
-            || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q 'kernelsu/Kconfig' drivers/Kconfig \
-            || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-          echo '=== symlink ==='; ls -la drivers/kernelsu
-          echo '=== uapi ==='; head -3 drivers/kernelsu/include/uapi/app_profile.h
+          ln -sfn ../../KernelSU/kernel drivers/kernelsu
+          echo '--- link ---'; ls -la drivers/kernelsu | head -5
+          test -f drivers/kernelsu/Kbuild && echo 'Kbuild OK'
+          test -f drivers/kernelsu/include/uapi/app_profile.h && echo 'uapi OK'
+          grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          if ! grep -q 'kernelsu/Kconfig' drivers/Kconfig; then
+            if grep -q '^endmenu' drivers/Kconfig; then
+              sed -i '0,/^endmenu/s//source "drivers\/kernelsu\/Kconfig"\nendmenu/' drivers/Kconfig
+            else
+              echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+            fi
+          fi
+          grep -n 'kernelsu/Kconfig' drivers/Kconfig
 
       - name: Patch path_umount for 4.14
         run: |
           cd kernel
-          if grep -q 'void path_umount' fs/namespace.c; then
-            echo 'already present'
-          else
-            cat "$GITHUB_WORKSPACE/fs_namespace_append.c" >> fs/namespace.c
-            echo 'appended'
-          fi
+          if grep -q 'void path_umount' fs/namespace.c; then echo already; else cat "$GITHUB_WORKSPACE/fs_namespace_append.c" >> fs/namespace.c; echo appended; fi
 
-      - name: Configure from device baseline
+      - name: Configure
         run: |
           cd kernel
           mkdir -p out
           cp "$GITHUB_WORKSPACE/device.config" out/.config
-          {
-            echo 'CONFIG_KSU=y'
-            echo 'CONFIG_KPROBES=y'
-            echo '# CONFIG_KPM is not set'
-            echo '# CONFIG_KSU_DEBUG is not set'
-            echo '# CONFIG_DEBUG_INFO is not set'
-            echo '# CONFIG_DEBUG_INFO_REDUCED is not set'
-            echo '# CONFIG_LOCALVERSION_AUTO is not set'
-          } >> out/.config
+          printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KPROBES=y' '# CONFIG_KPM is not set' '# CONFIG_KSU_DEBUG is not set' '# CONFIG_DEBUG_INFO is not set' '# CONFIG_DEBUG_INFO_REDUCED is not set' '# CONFIG_LOCALVERSION_AUTO is not set' >> out/.config
           make O=out ARCH=$ARCH olddefconfig
-          echo '=== CONFIG CHECK ==='
-          grep -E '^CONFIG_(KSU|KPROBES|KRETPROBES|HAVE_KPROBES|EXT4_FS|KALLSYMS)=' out/.config || true
+          grep -E '^CONFIG_(KSU|KPROBES|KRETPROBES|HAVE_KPROBES)=' out/.config || true
+
+      - name: Fast check KSU compile
+        run: |
+          cd kernel
+          set -o pipefail
+          make -j2 O=out ARCH=$ARCH CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip prepare modules_prepare 2>&1 | tail -5
+          make -j2 O=out ARCH=$ARCH CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip drivers/kernelsu/ 2>&1 | tail -40
 
       - name: Build kernel
         run: |
           cd kernel
-          free -h
           set -o pipefail
-          make -j2 O=out ARCH=$ARCH \
-            CC=clang CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-            KCFLAGS="-Wno-error -Wno-undef" \
-            2>&1 | tee ../build.log \
-            || { echo '======= BUILD FAILED ======='; tail -150 ../build.log; exit 1; }
-          echo '======= BUILD OK ======='
+          make -j2 O=out ARCH=$ARCH CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-Wno-error -Wno-undef" 2>&1 | tee ../build.log || { tail -120 ../build.log; exit 1; }
+          echo BUILD_OK
 
-      - name: Inspect output
+      - name: Inspect
         run: |
           ls -la kernel/out/arch/arm64/boot/ || true
-          echo '== KSU symbols =='
-          grep -cE 'ksu_|kernelsu' kernel/out/System.map || echo none
+          grep -cE 'ksu_|kernelsu' kernel/out/System.map || true
 
-      - name: Package AnyKernel3
+      - name: Package
         run: |
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3
           cd AnyKernel3
-          for f in Image.gz-dtb Image.gz Image dtb dtbo.img; do
-            src="../kernel/out/arch/arm64/boot/$f"
-            [ -f "$src" ] && cp "$src" .
-          done
+          for f in Image.gz-dtb Image.gz Image dtb; do src="../kernel/out/arch/arm64/boot/$f"; [ -f "$src" ] && cp "$src" .; done
           cp "$GITHUB_WORKSPACE/anykernel.sh" .
           zip -r9 chopin-KSU095.zip .
 
@@ -133,7 +107,5 @@ jobs:
           path: |
             AnyKernel3/chopin-KSU095.zip
             kernel/out/arch/arm64/boot/Image*
-            kernel/out/arch/arm64/boot/dtb*
             kernel/out/System.map
-            kernel/out/.config
             build.log
