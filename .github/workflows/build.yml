@@ -2,6 +2,11 @@ name: Build chopin KernelSU v0.9.5
 
 on:
   workflow_dispatch:
+    inputs:
+      localversion:
+        description: 'Kernel localversion suffix without leading -g (e.g. 49c02c2de)'
+        required: false
+        default: ''
 
 jobs:
   build:
@@ -32,9 +37,9 @@ jobs:
           tar -xf clang.tar.gz && rm -f clang.tar.gz
           echo "$HOME/clang/bin" >> $GITHUB_PATH
 
-      - name: Clone kernel (T branch)
+      - name: Clone kernel (S branch)
         run: |
-          git clone --depth 1 -b T https://github.com/ChopinKernels/android_kernel_chopin_android_T kernel
+          git clone --depth 1 -b S https://github.com/ChopinKernels/android_kernel_chopin_android_S kernel
 
       - name: Clone KernelSU v0.9.5
         run: |
@@ -71,6 +76,10 @@ jobs:
           mkdir -p out
           cp "$GITHUB_WORKSPACE/device.config" out/.config
           printf '%s\n' 'CONFIG_KSU=y' 'CONFIG_KPROBES=y' '# CONFIG_KPM is not set' '# CONFIG_KSU_DEBUG is not set' '# CONFIG_DEBUG_INFO is not set' '# CONFIG_DEBUG_INFO_REDUCED is not set' '# CONFIG_LOCALVERSION_AUTO is not set' >> out/.config
+          if [ -n "${{ inputs.localversion }}" ]; then
+            sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-g${{ inputs.localversion }}"/' out/.config
+            grep -q '^CONFIG_LOCALVERSION=' out/.config || echo "CONFIG_LOCALVERSION=\"-g${{ inputs.localversion }}\"" >> out/.config
+          fi
           make O=out ARCH=$ARCH olddefconfig
           grep -E '^CONFIG_(KSU|KPROBES|KRETPROBES|HAVE_KPROBES)=' out/.config || true
 
