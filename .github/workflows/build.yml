@@ -1,4 +1,4 @@
-name: Build chopin KernelSU v0.9.5
+﻿name: Build chopin KernelSU v0.9.5
 
 on:
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
 
       - name: Clone kernel (S branch)
         run: |
-          git clone --depth 1 -b S https://github.com/ChopinKernels/android_kernel_chopin_android_S kernel
+          git clone --depth 1 -b S https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S kernel
 
       - name: Clone KernelSU v0.9.5
         run: |
